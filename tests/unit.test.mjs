@@ -35,7 +35,7 @@ const {
   decodeBrowsePage,
 } = await import("../src/parsers.js");
 const { stream, mapAudioType, pickAudioFormat } = await import("../src/stream.js");
-const { trackMenu, menuAction } = await import("../src/library.js");
+const { savedAlbums, trackMenu, menuAction } = await import("../src/library.js");
 
 test("sha1Hex matches FIPS 180-4 test vectors", () => {
   assert.equal(sha1Hex(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
@@ -445,4 +445,104 @@ test("lyrics() falls back from YT Music to LRCLIB and KuGou when YT Music has no
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("savedAlbums returns an Array of saved albums and empty Array for offset > 0", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.host = createMockHost({ settings: { cookie: "SAPISID=test_sapisid" } });
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      contents: {
+        singleColumnBrowseResultsRenderer: {
+          tabs: [
+            {
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [
+                      {
+                        gridRenderer: {
+                          items: [
+                            {
+                              musicTwoRowItemRenderer: {
+                                title: { runs: [{ text: "Fantasy" }] },
+                                subtitle: { runs: [{ text: "Album" }, { text: " • " }, { text: "Jay Chou" }, { text: " • " }, { text: "2001" }] },
+                                navigationEndpoint: { browseEndpoint: { browseId: "MPREb_test123" } },
+                                thumbnailRenderer: {
+                                  musicThumbnailRenderer: {
+                                    thumbnail: { thumbnails: [{ url: "https://example.com/a.jpg", width: 544, height: 544 }] },
+                                  },
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    }),
+  });
+
+  try {
+    const first = await savedAlbums({ offset: 0 });
+    assert.ok(Array.isArray(first));
+    assert.equal(first.length, 1);
+    assert.equal(first[0].id, "MPREb_test123");
+    assert.equal(first[0].name, "Fantasy");
+    assert.equal(first[0].saved, true);
+
+    const next = await savedAlbums({ offset: 1 });
+    assert.deepEqual(next, []);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("stream uses fast web_music extractor-args when authenticated and falls back to default yt-dlp args on error", async () => {
+  const calls = [];
+  globalThis.host = createMockHost({
+    settings: { streamMode: "ytdlp", cookiesFromBrowser: "edge" },
+    spawnImpl: (cmd, args) => {
+      assert.equal(cmd, "yt-dlp");
+      calls.push(args);
+      if (calls.length === 1) {
+        return {
+          readLine: async () => null,
+          wait: async () => 1,
+          errorOutput: () => "ERROR: Requested format is not available",
+        };
+      }
+      const lines = [
+        JSON.stringify({
+          url: "https://rr1.googlevideo.com/videoplayback?expire=9999999999",
+          ext: "webm",
+          acodec: "opus",
+          abr: 257.3,
+          filesize: 5200000,
+        }),
+      ];
+      let idx = 0;
+      return {
+        readLine: async () => (idx < lines.length ? lines[idx++] : null),
+        wait: async () => 0,
+        errorOutput: () => "",
+      };
+    },
+  });
+
+  const res = await stream({ id: "fallbackTest1", quality: "high" });
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].includes("--extractor-args"));
+  assert.ok(calls[0].includes("youtube:player_client=web_music;player_skip=webpage,configs"));
+  assert.ok(!calls[1].includes("--extractor-args"));
+  assert.equal(res.type, "webm");
+  assert.equal(res.bitRate, 257300);
 });

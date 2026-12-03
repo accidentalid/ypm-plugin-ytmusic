@@ -68,25 +68,9 @@ function writeCookieFileIfAvailable() {
   }
 }
 
-export async function resolveViaYtDlp(id, quality) {
-  const args = [
-    "--no-playlist",
-    "--no-warnings",
-    "-J",
-    "-f",
-    formatSelectorForQuality(quality),
-  ];
+const FAST_YTDLP_EXTRACTOR_ARGS = "youtube:player_client=web_music;player_skip=webpage,configs";
 
-  const browser = String(host.setting("cookiesFromBrowser") || "").trim();
-  if (browser) {
-    args.push("--cookies-from-browser", browser);
-  } else {
-    const cookiePath = writeCookieFileIfAvailable();
-    if (cookiePath) args.push("--cookies", cookiePath);
-  }
-
-  args.push(`${YTM_ORIGIN}/watch?v=${id}`);
-
+async function runYtDlp(args, quality) {
   let proc;
   try {
     proc = host.spawn("yt-dlp", args);
@@ -128,7 +112,7 @@ export async function resolveViaYtDlp(id, quality) {
     throw fail("unavailable", t("This track is unavailable on YouTube Music"));
   }
 
-  const result = {
+  return {
     url: chosen.url,
     type: mapAudioType(chosen.ext, chosen.acodec),
     quality,
@@ -136,7 +120,42 @@ export async function resolveViaYtDlp(id, quality) {
     size: Number(chosen.filesize || chosen.filesize_approx || 0) || undefined,
     headers: chosen.http_headers || undefined,
   };
-  return result;
+}
+
+export async function resolveViaYtDlp(id, quality) {
+  const baseArgs = [
+    "--no-playlist",
+    "--no-warnings",
+    "-J",
+    "-f",
+    formatSelectorForQuality(quality),
+  ];
+
+  let hasAuth = false;
+  const browser = String(host.setting("cookiesFromBrowser") || "").trim();
+  if (browser) {
+    baseArgs.push("--cookies-from-browser", browser);
+    hasAuth = true;
+  } else {
+    const cookiePath = writeCookieFileIfAvailable();
+    if (cookiePath) {
+      baseArgs.push("--cookies", cookiePath);
+      hasAuth = true;
+    }
+  }
+
+  const targetUrl = `${YTM_ORIGIN}/watch?v=${id}`;
+
+  if (hasAuth) {
+    try {
+      return await runYtDlp([...baseArgs, "--extractor-args", FAST_YTDLP_EXTRACTOR_ARGS, targetUrl], quality);
+    } catch (e) {
+      if (e?.ytdlpBlocked || e?.code === "unavailable") throw e;
+      // Fallback to default yt-dlp clients if web_music fast path fails (e.g. non-Premium or non-music video).
+    }
+  }
+
+  return await runYtDlp([...baseArgs, targetUrl], quality);
 }
 
 const INNERTUBE_PLAYER_CLIENTS = [
